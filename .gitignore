@@ -1,24 +1,97 @@
-# Compiled class file
-*.class
+curl -sL "https://fabricmc.net" \
+  -H "Content-Type: application/json" \
+  -d '{"modid":"autohdskins","name":"AutoHDSkins","packageName":"com.gtane.autohdskins","minecraftVersion":"26.3","useKotlin":false,"dataGen":false,"splitSources":false,"gradleKotlin":false}' \
+  -o template.zip && unzip -q template.zip && cp -rn AutoHDSkins/* AutoHDSkins/.[!.]* . 2>/dev/null; rm -rf AutoHDSkins template.zip
 
-# Log file
-*.log
+mkdir -p src/main/java/com/gtane/autohdskins/mixin
 
-# BlueJ files
-*.ctxt
+cat << 'EOF' > src/main/java/com/gtane/autohdskins/SkinUpscaler512.java
+package com.gtane.autohdskins;
 
-# Mobile Tools for Java (J2ME)
-.mtj.tmp/
+import net.minecraft.client.texture.NativeImage;
 
-# Package Files #
-*.jar
-*.war
-*.nar
-*.ear
-*.zip
-*.tar.gz
-*.rar
+public class SkinUpscaler512 {
+    private static final int SCALE = 8;
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
-hs_err_pid*
-replay_pid*
+    public static NativeImage upscale64To512(NativeImage src) {
+        if (src == null || src.getWidth() != 64 || src.getHeight() != 64) {
+            return src;
+        }
+        NativeImage dst = new NativeImage(512, 512, true);
+        for (int y = 0; y < 512; y++) {
+            float srcY = (y + 0.5f) / SCALE - 0.5f;
+            int y0 = Math.max(0, Math.min(63, (int) Math.floor(srcY)));
+            int y1 = Math.max(0, Math.min(63, y0 + 1));
+            float fy = Math.max(0f, srcY - y0);
+
+            for (int x = 0; x < 512; x++) {
+                float srcX = (x + 0.5f) / SCALE - 0.5f;
+                int x0 = Math.max(0, Math.min(63, (int) Math.floor(srcX)));
+                int x1 = Math.max(0, Math.min(63, x0 + 1));
+                float fx = Math.max(0f, srcX - x0);
+
+                int c00 = src.getColorArgb(x0, y0);
+                int c10 = src.getColorArgb(x1, y0);
+                int c01 = src.getColorArgb(x0, y1);
+                int c11 = src.getColorArgb(x1, y1);
+
+                int nearest = src.getColorArgb(Math.min(63, x / SCALE), Math.min(63, y / SCALE));
+                int alpha = (nearest >>> 24) & 0xFF;
+                if (alpha < 128) {
+                    dst.setColorArgb(x, y, 0x00000000);
+                    continue;
+                }
+
+                int r = bilerp((c00 >>> 16) & 0xFF, (c10 >>> 16) & 0xFF, (c01 >>> 16) & 0xFF, (c11 >>> 16) & 0xFF, fx, fy);
+                int g = bilerp((c00 >>> 8) & 0xFF,  (c10 >>> 8) & 0xFF,  (c01 >>> 8) & 0xFF,  (c11 >>> 8) & 0xFF,  fx, fy);
+                int b = bilerp(c00 & 0xFF,          c10 & 0xFF,          c01 & 0xFF,          c11 & 0xFF,          fx, fy);
+
+                dst.setColorArgb(x, y, (alpha << 24) | (r << 16) | (g << 8) | b);
+            }
+        }
+        src.close();
+        return dst;
+    }
+
+    private static int bilerp(int c00, int c10, int c01, int c11, float fx, float fy) {
+        float top = c00 + (c10 - c00) * fx;
+        float bot = c01 + (c11 - c01) * fx;
+        return Math.round(top + (bot - top) * fy);
+    }
+}
+EOF
+
+cat << 'EOF' > src/main/java/com/gtane/autohdskins/mixin/SkinTextureMixin.java
+package com.gtane.autohdskins.mixin;
+
+import com.gtane.autohdskins.SkinUpscaler512;
+import net.minecraft.client.texture.NativeImage;
+import net.minecraft.client.texture.SkinTextureDownloader;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+@Mixin(SkinTextureDownloader.class)
+public class SkinTextureMixin {
+    @ModifyVariable(method = "remapTexture", at = @At("RETURN"), argsOnly = false)
+    private static NativeImage onRemapSkin(NativeImage image) {
+        return SkinUpscaler512.upscale64To512(image);
+    }
+}
+EOF
+
+cat << 'EOF' > src/main/resources/autohdskins.mixins.json
+{
+  "required": true,
+  "package": "com.gtane.autohdskins.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "SkinTextureMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
+EOF
+
+chmod +x gradlew && ./gradlew build
